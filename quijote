@@ -1,0 +1,355 @@
+#!/usr/bin/python3 -Wignore
+"""Salvapantallas de Don Quijote para XScreenSaver (X11)."""
+import math
+import os
+import random
+import time
+
+os.environ["GDK_BACKEND"] = "x11"
+
+import cairo
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkX11", "3.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, GdkX11, GLib, Gtk, Pango, PangoCairo
+
+CITAS = [
+    ("En un lugar de la Mancha, de cuyo nombre no quiero acordarme…", "I, 1"),
+    ("Del poco dormir y del mucho leer, se le secó el celebro.", "I, 1"),
+    ("Yo sé quién soy.", "I, 5"),
+    ("Aquellos que allí se parecen no son gigantes, sino molinos de viento.", "I, 8"),
+    ("Sábete, Sancho, que no es un hombre más que otro "
+     "si no hace más que otro.", "I, 18"),
+    ("La libertad, Sancho, es uno de los más preciosos dones "
+     "que a los hombres dieron los cielos.", "II, 58"),
+    ("Cada uno es artífice de su ventura.", "II, 66"),
+]
+DURACION_CITA = 14.0   # segundos
+FUNDIDO = 2.0          # segundos
+FPS = 25
+SILUETA = (0.07, 0.04, 0.08)
+
+# Posición horizontal, tamaño y velocidad de giro de cada molino
+MOLINOS = [(0.12, 0.70, 0.50), (0.33, 0.50, 0.65),
+           (0.68, 0.60, 0.55), (0.88, 0.95, 0.42)]
+
+
+def colina(x, w, h):
+    u = x / w
+    return h * (0.80 + 0.020 * math.sin(u * 5 + 1) + 0.008 * math.sin(u * 13))
+
+
+def camino(x, w, h):
+    u = x / w
+    return h * (0.91 + 0.008 * math.sin(u * 6) + 0.003 * math.sin(u * 17))
+
+
+def relieve(cr, w, h, funcion, color):
+    cr.set_source_rgb(*color)
+    cr.move_to(0, h)
+    paso = max(2, w // 200)
+    for x in range(0, w + paso, paso):
+        cr.line_to(x, funcion(x, w, h))
+    cr.line_to(w, h)
+    cr.close_path()
+    cr.fill()
+
+
+def linea(cr, grosor, *puntos):
+    cr.set_line_width(grosor)
+    cr.move_to(*puntos[0])
+    for p in puntos[1:]:
+        cr.line_to(*p)
+    cr.stroke()
+
+
+def elipse(cr, x, y, rx, ry):
+    cr.save()
+    cr.translate(x, y)
+    cr.scale(rx, ry)
+    cr.new_path()
+    cr.arc(0, 0, 1, 0, 2 * math.pi)
+    cr.restore()
+    cr.fill()
+
+
+def crear_fondo(w, h):
+    fondo = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
+    cr = cairo.Context(fondo)
+
+    cielo = cairo.LinearGradient(0, 0, 0, h * 0.85)
+    cielo.add_color_stop_rgb(0.0, 0.07, 0.06, 0.20)
+    cielo.add_color_stop_rgb(0.45, 0.38, 0.14, 0.32)
+    cielo.add_color_stop_rgb(0.75, 0.85, 0.36, 0.22)
+    cielo.add_color_stop_rgb(1.0, 0.99, 0.72, 0.34)
+    cr.set_source(cielo)
+    cr.paint()
+
+    azar = random.Random(1605)
+    for _ in range(110):
+        y = azar.random() * 0.38
+        cr.set_source_rgba(1, 1, 0.9, (0.40 - y) * azar.uniform(0.8, 2.2))
+        cr.arc(azar.random() * w, y * h,
+               azar.uniform(0.5, 1.5) * h / 1080, 0, 2 * math.pi)
+        cr.fill()
+
+    sx, sy, r = w * 0.52, h * 0.70, h * 0.085
+    halo = cairo.RadialGradient(sx, sy, r * 0.5, sx, sy, r * 4)
+    halo.add_color_stop_rgba(0, 1, 0.85, 0.45, 0.6)
+    halo.add_color_stop_rgba(1, 1, 0.6, 0.3, 0)
+    cr.set_source(halo)
+    cr.paint()
+    cr.set_source_rgb(1, 0.88, 0.55)
+    cr.arc(sx, sy, r, 0, 2 * math.pi)
+    cr.fill()
+
+    relieve(cr, w, h, colina, (0.27, 0.12, 0.17))
+    return fondo
+
+
+def molino(cr, x, y, s, angulo):
+    cr.save()
+    cr.translate(x, y)
+    cr.scale(s, s)
+    # Torre
+    cr.set_source_rgb(0.17, 0.08, 0.13)
+    cr.move_to(-42, 14)
+    cr.line_to(-32, -130)
+    cr.line_to(32, -130)
+    cr.line_to(42, 14)
+    cr.close_path()
+    cr.fill()
+    # Tejado
+    cr.set_source_rgb(*SILUETA)
+    cr.move_to(-40, -128)
+    cr.line_to(0, -180)
+    cr.line_to(40, -128)
+    cr.close_path()
+    cr.fill()
+    # Ventana iluminada
+    cr.set_source_rgb(0.98, 0.70, 0.30)
+    cr.rectangle(-5, -82, 10, 15)
+    cr.fill()
+    # Aspas
+    cr.translate(0, -140)
+    cr.rotate(angulo)
+    for _ in range(4):
+        cr.set_source_rgb(*SILUETA)
+        linea(cr, 4, (0, 0), (0, -125))
+        cr.set_source_rgba(0.90, 0.72, 0.55, 0.55)
+        cr.rectangle(0, -122, 22, 92)
+        cr.fill()
+        cr.set_source_rgb(*SILUETA)
+        for k in range(6):
+            yy = -122 + k * 18.4
+            linea(cr, 1.5, (0, yy), (22, yy))
+        linea(cr, 1.5, (22, -122), (22, -30))
+        cr.rotate(math.pi / 2)
+    cr.arc(0, 0, 7, 0, 2 * math.pi)
+    cr.fill()
+    cr.restore()
+
+
+def patas(cr, fase, alto, separacion, grosor):
+    for cadera, desfase in ((-separacion, 0), (-separacion + 7, math.pi),
+                            (separacion - 7, math.pi / 2),
+                            (separacion, 3 * math.pi / 2)):
+        a = fase + desfase
+        pie = cadera + 11 * math.sin(a)
+        alza = 6 * max(0, math.cos(a))
+        rodilla = cadera + 6 * math.sin(a) + 3
+        linea(cr, grosor, (cadera, -alto), (rodilla, -alto / 2),
+              (pie, -alza))
+
+
+def quijote(cr, fase):
+    """Rocinante y don Quijote: flacos y altos."""
+    patas(cr, fase, 54, 26, 4)
+    cr.translate(0, 1.5 * math.sin(2 * fase))
+    elipse(cr, 0, -59, 35, 11)
+    linea(cr, 10, (27, -62), (45, -88))
+    linea(cr, 8, (45, -89), (61, -79))
+    linea(cr, 3, (43, -90), (42, -98))
+    linea(cr, 4, (-33, -62), (-43, -48), (-42, -30))
+    # Jinete
+    linea(cr, 6, (0, -70), (13, -52), (8, -32), (15, -31))
+    linea(cr, 10, (-1, -70), (1, -106))
+    linea(cr, 4, (1, -108), (3, -118))
+    elipse(cr, 4, -121, 5.5, 7)
+    linea(cr, 3, (7, -116), (10, -108))        # barba
+    elipse(cr, 4, -127, 10, 2.5)               # bacía
+    elipse(cr, 4, -129, 6, 5)
+    linea(cr, 4, (2, -102), (13, -90), (22, -94))
+    linea(cr, 2.5, (-8, -62), (62, -140))      # lanza
+    elipse(cr, -5, -88, 7, 12)                 # adarga
+
+
+def sancho(cr, fase):
+    """El rucio y Sancho: bajos y redondos."""
+    patas(cr, fase, 38, 20, 5)
+    cr.translate(0, 1.2 * math.sin(2 * fase))
+    elipse(cr, 0, -43, 28, 12)
+    linea(cr, 10, (21, -46), (33, -62))
+    linea(cr, 9, (33, -63), (46, -55))
+    linea(cr, 3.5, (31, -65), (25, -81))
+    linea(cr, 3.5, (34, -66), (33, -83))
+    linea(cr, 3, (-27, -45), (-34, -28))
+    # Jinete
+    linea(cr, 8, (0, -52), (13, -38), (10, -22), (16, -21))
+    elipse(cr, 0, -67, 15, 18)
+    elipse(cr, 2, -90, 8, 8)
+    elipse(cr, 2, -95, 14, 3)
+    elipse(cr, 2, -99, 7, 5)
+    linea(cr, 5, (3, -76), (15, -66), (22, -62))
+
+
+def dibujar_jinete(cr, funcion, x, w, h, s, fase):
+    cr.save()
+    cr.translate(x, camino(x, w, h) + 2 * s)
+    cr.scale(s, s)
+    cr.set_source_rgb(*SILUETA)
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    cr.set_line_join(cairo.LINE_JOIN_ROUND)
+    funcion(cr, fase)
+    cr.restore()
+
+
+def texto(cr, contenido, fuente, tam, y, w, alfa):
+    capa = PangoCairo.create_layout(cr)
+    desc = Pango.FontDescription(fuente)
+    desc.set_absolute_size(max(1, tam) * Pango.SCALE)
+    capa.set_font_description(desc)
+    capa.set_width(int(w * 0.72) * Pango.SCALE)
+    capa.set_alignment(Pango.Alignment.CENTER)
+    capa.set_text(contenido, -1)
+    x, sombra = w * 0.14, max(1, tam * 0.05)
+    for dx, color in ((sombra, (0, 0, 0)), (0, (1, 0.94, 0.80))):
+        cr.move_to(x + dx, y + dx)
+        cr.set_source_rgba(*color, alfa)
+        PangoCairo.show_layout(cr, capa)
+    return capa.get_pixel_size()[1]
+
+
+class Escena:
+    def __init__(self):
+        self.inicio = time.monotonic()
+        self.citas = random.sample(CITAS, len(CITAS))
+        self.fondo = None
+        self.tam = None
+
+    def dibujar(self, cr, w, h):
+        if self.tam != (w, h):
+            self.fondo, self.tam = crear_fondo(w, h), (w, h)
+        t = time.monotonic() - self.inicio
+        s = h / 1080
+
+        cr.set_source_surface(self.fondo, 0, 0)
+        cr.paint()
+        for u, escala, vel in MOLINOS:
+            x = u * w
+            molino(cr, x, colina(x, w, h), escala * s * 1.3, t * vel + u * 9)
+
+        relieve(cr, w, h, camino, (0.12, 0.06, 0.10))
+        margen = 330 * s
+        x = (t * 42 * s) % (w + 2 * margen) - margen
+        dibujar_jinete(cr, quijote, x + 100 * s, w, h, s * 1.25, t * 4)
+        dibujar_jinete(cr, sancho, x - 80 * s, w, h, s * 1.25, t * 4.6)
+
+        n, resto = divmod(t, DURACION_CITA)
+        alfa = max(0, min(1, resto / FUNDIDO,
+                          (DURACION_CITA - resto) / FUNDIDO))
+        cita, lugar = self.citas[int(n) % len(self.citas)]
+        alto = texto(cr, f"«{cita}»", "Serif Italic", h * 0.042,
+                     h * 0.13, w, alfa)
+        texto(cr, f"Don Quijote de la Mancha, {lugar}", "Serif", h * 0.022,
+              h * 0.15 + alto, w, alfa * 0.8)
+
+
+def modo_salvapantallas(xid):
+    import ctypes as ct
+    P, I, D, L = ct.c_void_p, ct.c_int, ct.c_double, ct.c_ulong
+    X, C = ct.CDLL("libX11.so.6"), ct.CDLL("libcairo.so.2")
+
+    class Atributos(ct.Structure):
+        _fields_ = [("x", I), ("y", I), ("w", I), ("h", I),
+                    ("borde", I), ("prof", I), ("visual", P),
+                    ("resto", ct.c_char * 256)]
+
+    def declarar(f, res, *args):
+        f.restype, f.argtypes = res, args
+
+    declarar(X.XOpenDisplay, P, ct.c_char_p)
+    declarar(X.XGetWindowAttributes, I, P, L, P)
+    declarar(X.XSync, I, P, I)
+    declarar(C.cairo_xlib_surface_create, P, P, L, P, I, I)
+    declarar(C.cairo_image_surface_create_for_data, P, P, I, I, I, I)
+    declarar(C.cairo_create, P, P)
+    declarar(C.cairo_set_source_surface, None, P, P, D, D)
+    declarar(C.cairo_paint, None, P)
+    declarar(C.cairo_destroy, None, P)
+    declarar(C.cairo_surface_flush, None, P)
+    declarar(C.cairo_surface_destroy, None, P)
+
+    dpy = X.XOpenDisplay(None)
+    if not dpy:
+        raise SystemExit("No se puede abrir la pantalla X11")
+    escena = Escena()
+
+    def fotograma():
+        a = Atributos()
+        if not X.XGetWindowAttributes(dpy, xid, ct.byref(a)):
+            raise SystemExit("La ventana de XScreenSaver no existe")
+        lienzo = cairo.ImageSurface(cairo.FORMAT_RGB24, a.w, a.h)
+        escena.dibujar(cairo.Context(lienzo), a.w, a.h)
+        lienzo.flush()
+        paso = lienzo.get_stride()
+        datos = (ct.c_char * (paso * a.h)).from_buffer(lienzo.get_data())
+        origen = C.cairo_image_surface_create_for_data(
+            ct.addressof(datos), 1, a.w, a.h, paso)
+        destino = C.cairo_xlib_surface_create(dpy, xid, a.visual, a.w, a.h)
+        cr = C.cairo_create(destino)
+        C.cairo_set_source_surface(cr, origen, 0, 0)
+        C.cairo_paint(cr)
+        C.cairo_destroy(cr)
+        C.cairo_surface_flush(destino)
+        C.cairo_surface_destroy(destino)
+        C.cairo_surface_destroy(origen)
+        X.XSync(dpy, 0)
+        return True
+
+    GLib.timeout_add(1000 // FPS, fotograma)
+
+
+def modo_prueba():
+    ventana = Gtk.Window(title="Don Quijote")
+    ventana.set_default_size(1280, 720)
+    area = Gtk.DrawingArea()
+    ventana.add(area)
+    escena = Escena()
+
+    def al_dibujar(widget, cr):
+        escena.dibujar(cr, widget.get_allocated_width(),
+                       widget.get_allocated_height())
+        return True
+
+    def refrescar():
+        area.queue_draw()
+        return True
+
+    area.connect("draw", al_dibujar)
+    ventana.connect("destroy", Gtk.main_quit)
+    ventana.connect("key-press-event", lambda *_: Gtk.main_quit())
+    ventana.show_all()
+    GLib.timeout_add(1000 // FPS, refrescar)
+
+
+if __name__ == "__main__":
+    xid = int(os.environ.get("XSCREENSAVER_WINDOW") or (__import__("sys").argv+["0","0"])[2], 0)
+    if xid:
+        modo_salvapantallas(xid)
+    else:
+        modo_prueba()
+    Gtk.main()
